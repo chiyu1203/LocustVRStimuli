@@ -59,8 +59,8 @@ HARDWARE_IMPORT_ERROR = None
 try:
     from locustvr.experiment import ExperimentBase
     from freemoovr.proxy.stimulus_osg import StimulusOSG2Controller  # noqa: F401
-    from realtime_orientation import get_orientation
-    #from realtime_orientation_smooth_claude import get_orientation
+    from realtime_orientation_smooth_claude import get_orientation
+    #from realtime_orientation import get_orientation
 except ImportError as exc:  # pragma: no cover - depends on the lab machine
     HARDWARE_IMPORT_ERROR = exc
 
@@ -399,8 +399,6 @@ class MyExperiment(ExperimentBase):
 
         left_position = [100.0, 100.0]
         right_position = [100.0, 100.0]
-        left_orientation = math.pi#math.pi / 2.0 for abdomen view
-        right_orientation = 0#math.pi / 2.0 for abdomen view
 
         # Load hidden base assets used as clone sources, plus the visible arena.
         gregarious_base = self.load_osg(
@@ -503,11 +501,13 @@ class MyExperiment(ExperimentBase):
                                     test_distance * math.cos(focal_heading + test_angle),
                                     test_distance * math.sin(focal_heading + test_angle),
                                 ]
+                                #to set left orientation: math.pi for side view, math.pi / 2.0 for abdomen view -math.pi / 2.0 for head view
+                                #to set right orientation: 0 for side view, math.pi / 2.0 for abdomen view -math.pi / 2.0 for head view
                                 left_orientation = (
                                     focal_heading + math.pi - test_angle
                                 )
                                 right_orientation = (
-                                    focal_heading  + test_angle
+                                    focal_heading  +0 + test_angle
                                 )
 
                                 self._hide_choice_objects(choice_objects)

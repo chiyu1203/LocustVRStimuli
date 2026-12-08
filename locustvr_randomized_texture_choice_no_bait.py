@@ -2,21 +2,25 @@
 # Original experiment code: Sercan Sayin (Sayin et al., 2025).
 # Later contributions: Aljoscha Markus, Jonathan Ernst, and Chi-Yu Lee.
 # Current design: 60 seconds of grey, nine fully shuffled trials per block,
-# frozen VR view for 20 seconds, 25-35-second ISI, and a 60-minute cutoff.
+# fixed positions for 30 seconds, 25-35-second ISI, and a 60-minute cutoff.
 """LocustVR simultaneous two-choice experiment.
 
 Based on the experiment created for Sayin et al. (2025) and later modified by
 Aljoscha Markus, Jonathan Ernst, and Chi-Yu Lee.
 
 Each block contains nine independently shuffled trials: one trial for each
-identical pair (black-black, yellow-yellow, gregarious-gregarious) and two
+identical pair (black-black, ganimated-ganimated, gregarious-gregarious) and two
 side-swapped trials for each mixed pair.  Sixty blocks produce 540 planned
 trials.  There is no bait or distance-triggered approach phase: every trial
 starts directly with two choice agents after the preceding grey interval.
 
 Choice stimuli are positioned once and the displayed observer position is
-frozen for 20 seconds, so the complete VR view remains static even while the
-animal moves.  Tracking and orientation continue to update and are logged
+held fixed for 30 seconds.  The ganimated condition plays ArmatureAction;
+black and static gregarious targets remain unanimated.  One independent
+gregarious clone per side is reused for both static and animated conditions.
+Animation is controlled separately for the left and right targets, allowing
+static and animated gregarious agents to be shown together.
+Tracking and orientation continue to update and are logged
 during this open-loop phase.  A random 25-35 second grey ISI follows.  The
 first trial is preceded by a 60-second grey screen with no agents.  Phase
 durations use elapsed time, independent of control-loop delays.  The
@@ -25,14 +29,14 @@ The display locks the first valid observer height received during startup.
 If a heading arrives before a usable observer position, the display uses the
 configured fallback height (0.0 by default). Live observer updates outside
 the choice phase affect x and y.
-Tracking is saved in the original 13-column ``data.dat`` format.  State -1
+Tracking is saved in this script's 11-column ``data.dat`` format.  State -1
 marks the initial grey screen and grey ISIs; states 1 and 2 mark the choice
 stimuli's side arrangements.  Grey rows have label ``None`` and left/right
-positions of (100.0, 100.0).  The final two columns, formerly bait coordinates,
-always contain 100.0 because no bait exists.  Trial labels omit ``BT``.
+positions of (100.0, 100.0).  Bait-coordinate columns are omitted, matching
+the supplied script.  Trial labels omit ``BT``.
 A copy of this source file is placed in the result folder.
 
-Requires LocustVR, FreemooVR/StimulusOSG2, ``realtime_orientation``, the four
+Requires LocustVR, FreemooVR/StimulusOSG2, ``realtime_orientation``, the three
 configured OSG assets, and the tracking callback ``move_world(x, y, z)``.
 Use ``--validate-plan-only`` to check the schedule without hardware.
 
@@ -75,23 +79,23 @@ except ImportError as exc:  # pragma: no cover - depends on the lab machine
 
 
 TEXTURE_BLACK = "black"
-TEXTURE_YELLOW = "yellow"
+TEXTURE_GANIMATION = "ganimated"
 TEXTURE_GREGARIOUS = "gregarious"
-TEXTURES = (TEXTURE_BLACK, TEXTURE_YELLOW, TEXTURE_GREGARIOUS)
+TEXTURES = (TEXTURE_BLACK, TEXTURE_GANIMATION, TEXTURE_GREGARIOUS)
 
 # Codes 0-2 are mixed-texture conditions with both side arrangements.
 # Codes 3-5 are identical-texture conditions presented once per block.
 CONDITIONS = (
     {"code": 0, "name": "black-gregarious", "a": TEXTURE_BLACK,
      "b": TEXTURE_GREGARIOUS, "side_swap": True},
-    {"code": 1, "name": "yellow-gregarious", "a": TEXTURE_YELLOW,
+    {"code": 1, "name": "ganimated-gregarious", "a": TEXTURE_GANIMATION,
      "b": TEXTURE_GREGARIOUS, "side_swap": True},
-    {"code": 2, "name": "black-yellow", "a": TEXTURE_BLACK,
-     "b": TEXTURE_YELLOW, "side_swap": True},
+    {"code": 2, "name": "black-ganimated", "a": TEXTURE_BLACK,
+     "b": TEXTURE_GANIMATION, "side_swap": True},
     {"code": 3, "name": "black-black", "a": TEXTURE_BLACK,
      "b": TEXTURE_BLACK, "side_swap": False},
-    {"code": 4, "name": "yellow-yellow", "a": TEXTURE_YELLOW,
-     "b": TEXTURE_YELLOW, "side_swap": False},
+    {"code": 4, "name": "ganimated-ganimated", "a": TEXTURE_GANIMATION,
+     "b": TEXTURE_GANIMATION, "side_swap": False},
     {"code": 5, "name": "gregarious-gregarious", "a": TEXTURE_GREGARIOUS,
      "b": TEXTURE_GREGARIOUS, "side_swap": False},
 )
@@ -204,7 +208,7 @@ class MyExperiment(ExperimentBase):
 
     LOOP_INTERVAL_SECONDS = 0.01  # 100 Hz
     INITIAL_GREY_SECONDS = 60.0   # no agents before the first trial
-    TEST_TIME_TICKS = 3000         # 20 seconds at 100 Hz
+    TEST_TIME_TICKS = 3000         # 30 seconds at 100 Hz
     ISI_MIN_TICKS = 2500           # additional 25 seconds
     ISI_MAX_TICKS = 3500           # additional 35 seconds
     EXPERIMENT_TIME_TICKS = 360000  # 60-minute cutoff including initial grey
@@ -260,9 +264,14 @@ class MyExperiment(ExperimentBase):
 
     @staticmethod
     def _hide_choice_objects(choice_objects):
+        # Static and animated condition entries can refer to the same pair.
+        # Send only one hide command per actual rendered instance.
+        seen = set()
         for texture_objects in choice_objects.values():
             for stimulus in texture_objects:
-                stimulus.move(hidden=True)
+                if id(stimulus) not in seen:
+                    seen.add(id(stimulus))
+                    stimulus.move(hidden=True)
 
     def _install_observer_position_gate(self):
         """Route display positions through a gate without stopping tracking."""
@@ -398,30 +407,24 @@ class MyExperiment(ExperimentBase):
         )
         black_base.move(hidden=True)
 
-        yellow_base = self.load_osg(
-            self._asset_path("Locust_066x_yellow.osgt")
-        )
-        yellow_base.move(hidden=True)
-
         cylinder = self.load_osg(self._asset_path("greyworld_05.osgt"))
         cylinder.move(0.0, 0.0, 0.0, hidden=False, scale=3)
 
-        # Two choice instances per texture allow identical left/right pairs.
-        # All six instances remain hidden throughout the initial grey screen.
+        # Create two independent gregarious instances and two black instances.
+        # Static and animated gregarious conditions reuse the same pair, while
+        # left and right instances keep independent animation state.
+        # All four instances remain hidden throughout the initial grey screen.
         choice_objects = {
             TEXTURE_GREGARIOUS: (
-                gregarious_base.clone("gregarious_left", how="shallow"),
-                gregarious_base.clone("gregarious_right", how="shallow"),
+                gregarious_base.clone("gregarious_left", how="auto"),
+                gregarious_base.clone("gregarious_right", how="auto"),
             ),
             TEXTURE_BLACK: (
-                black_base.clone("black_left", how="shallow"),
-                black_base.clone("black_right", how="shallow"),
-            ),
-            TEXTURE_YELLOW: (
-                yellow_base.clone("yellow_left", how="shallow"),
-                yellow_base.clone("yellow_right", how="shallow"),
+                black_base.clone("black_left", how="auto"),
+                black_base.clone("black_right", how="auto"),
             ),
         }
+        choice_objects[TEXTURE_GANIMATION] = choice_objects[TEXTURE_GREGARIOUS]
         self._hide_choice_objects(choice_objects)
 
         rng = random.Random(actual_seed ^ 0x5A17C0DE)
@@ -452,6 +455,8 @@ class MyExperiment(ExperimentBase):
                         if phase == "choice":
                             # Hide both agents once, then run the grey ISI.
                             self._hide_choice_objects(choice_objects)
+                            for stimulus in choice_objects[TEXTURE_GANIMATION]:
+                                stimulus.animation_stop("ArmatureAction")
                             self._resume_observer_view()
                             state = GREY_STATE
                             trial_label = None
@@ -506,6 +511,19 @@ class MyExperiment(ExperimentBase):
                                     hidden=False,
                                 )
 
+                                # The gregarious pair is reused across trials.
+                                # Set each side's animation from its condition.
+                                # This runs once at trial onset, after the grey
+                                # period, so static gregarious targets stay still.
+                                if current_trial["left_texture"] == TEXTURE_GANIMATION:
+                                    left_object.animation_start("ArmatureAction")
+                                elif current_trial["left_texture"] == TEXTURE_GREGARIOUS:
+                                    left_object.animation_stop("ArmatureAction")
+                                if current_trial["right_texture"] == TEXTURE_GANIMATION:
+                                    right_object.animation_start("ArmatureAction")
+                                elif current_trial["right_texture"] == TEXTURE_GREGARIOUS:
+                                    right_object.animation_stop("ArmatureAction")
+
                                 # Start timing once both agents are visible.
                                 phase = "choice"
                                 phase_deadline = CLOCK() + (
@@ -538,7 +556,7 @@ class MyExperiment(ExperimentBase):
                                 )
 
                     data_file.write(
-                        "{} {} {} {} {} {} {} {} {} {} {} {} {}\n".format(
+                        "{} {} {} {} {} {} {} {} {} {} {}\n".format(
                             self.deltas[0],
                             self.deltas[1],
                             focal_heading,
@@ -550,8 +568,6 @@ class MyExperiment(ExperimentBase):
                             left_position[1],
                             right_position[0],
                             right_position[1],
-                            100.0,  # legacy bait-x column; no bait is rendered
-                            100.0,  # legacy bait-y column; no bait is rendered
                         )
                     )
 
@@ -587,6 +603,8 @@ class MyExperiment(ExperimentBase):
             self._stop_orientation_process()
             try:
                 self._hide_choice_objects(choice_objects)
+                for stimulus in choice_objects[TEXTURE_GANIMATION]:
+                    stimulus.animation_stop("ArmatureAction")
             finally:
                 self.unload_all()
 

@@ -190,9 +190,10 @@ class MyExperiment(ExperimentBase):
     TEST_TIME_TICKS = 2000         # 20 seconds at 100 Hz
     ISI_MIN_TICKS = 2500           # additional 25 seconds
     ISI_MAX_TICKS = 3500           # additional 35 seconds
-    EXPERIMENT_TIME_TICKS = 360000  # historical ~60-minute safety cutoff
+    EXPERIMENT_TIME_TICKS = 240000  # historical 40-minute safety cutoff
     TRACKING_START_TIMEOUT_SECONDS = 30.0
     DEFAULT_BLOCKS = 60
+    DEFAULT_FALLBACK_OBSERVER_Z = 0.0  # FreemooVR's initial observer height
 
     DEFAULT_STIMULUS_DIR = "/home/loopbio/Documents/LocustVR2_2/Stimulus"
     DEFAULT_DATA_DIR = os.path.abspath(os.path.join(SCRIPT_DIR, "..", "Data"))
@@ -205,8 +206,9 @@ class MyExperiment(ExperimentBase):
 
         self.unload_all()
         self._observer_lock = threading.Lock()
-        self._observer_position = [0.0, 0.0, 0.0]
-        self._frozen_observer_position = [0.0, 0.0, 0.0]
+        self._observer_z = None
+        self._observer_position = None
+        self._frozen_observer_position = None
         self._observer_view_frozen = False
         self._install_observer_position_gate()
 
@@ -228,6 +230,7 @@ class MyExperiment(ExperimentBase):
         self.plan_seed = None
         self.stimulus_dir = self.DEFAULT_STIMULUS_DIR
         self.data_dir = self.DEFAULT_DATA_DIR
+        self.fallback_observer_z = self.DEFAULT_FALLBACK_OBSERVER_Z
 
     def _asset_path(self, filename):
         path = os.path.join(self.stimulus_dir, filename)
@@ -262,31 +265,45 @@ class MyExperiment(ExperimentBase):
         controller.set_position = self._route_observer_position
 
     def _route_observer_position(self, x, y, z):
-        """Store real tracking input but optionally hold the displayed pose."""
+        """Store the latest x and y at the locked observer height."""
+        if not (is_finite_number(x) and is_finite_number(y)):
+            return
+
         with self._observer_lock:
-            self._observer_position = [x, y, z]
+            if self._observer_z is None:
+                if not is_finite_number(z):
+                    return
+                self._observer_z = float(z)
+                logging.info("Locked observer height at z=%.6f", self._observer_z)
+
+            self._observer_position = (x, y, self._observer_z)
             if self._observer_view_frozen:
                 display_position = self._frozen_observer_position
             else:
                 display_position = self._observer_position
-            self._send_observer_position(*display_position)
+            if display_position is not None:
+                self._send_observer_position(*display_position)
 
     def _freeze_observer_view(self):
         """Keep the currently displayed observer position fixed."""
         with self._observer_lock:
             if self._observer_view_frozen:
                 return
-            self._frozen_observer_position = list(self._observer_position)
+            self._frozen_observer_position = self._observer_position
             self._observer_view_frozen = True
-            self._send_observer_position(*self._frozen_observer_position)
+            # Without a received pose, hold the renderer's current view until
+            # the choice phase ends.
+            if self._frozen_observer_position is not None:
+                self._send_observer_position(*self._frozen_observer_position)
 
     def _resume_observer_view(self):
-        """Resume display updates at the most recent real tracking position."""
+        """Resume display updates at the latest x and y and fixed height."""
         with self._observer_lock:
             if not self._observer_view_frozen:
                 return
             self._observer_view_frozen = False
-            self._send_observer_position(*self._observer_position)
+            if self._observer_position is not None:
+                self._send_observer_position(*self._observer_position)
 
     def _stop_orientation_process(self):
         process = getattr(self, "process", None)
@@ -315,6 +332,13 @@ class MyExperiment(ExperimentBase):
         except Exception:
             self._stop_orientation_process()
             raise
+        with self._observer_lock:
+            if self._observer_z is None:
+                self._observer_z = self.fallback_observer_z
+                logging.info(
+                    "No initial observer position. Locked observer height at "
+                    "fallback z=%.6f", self._observer_z
+                )
 
         timestamp_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
         suffix = "three_texture_conditions_{}blocks".format(self.number_of_blocks)
@@ -634,8 +658,9 @@ class MyExperiment(ExperimentBase):
 
             if termination_reason == "time_limit":
                 print(
-                    "INFO: 60-minute cutoff reached after {} completed "
+                    "INFO: {} minute cutoff reached after {} completed "
                     "trials; {} of {} planned trials remain.".format(
+                        EXPERIMENT_TIME_TICKS/60/100,
                         trial_num,
                         len(trial_plan) - trial_num,
                         len(trial_plan),

@@ -54,7 +54,6 @@ HARDWARE_IMPORT_ERROR = None
 try:
     from locustvr.experiment import ExperimentBase
     from freemoovr.proxy.stimulus_osg import StimulusOSG2Controller  # noqa: F401
-    #from realtime_orientation_smooth_claude import get_orientation
     from realtime_orientation import get_orientation
 except ImportError as exc:  # pragma: no cover - depends on the lab machine
     HARDWARE_IMPORT_ERROR = exc
@@ -64,7 +63,6 @@ except ImportError as exc:  # pragma: no cover - depends on the lab machine
 
 
 TEXTURE_BLACK = "black"
-#TEXTURE_YELLOW = "yellow"
 TEXTURE_GREGARIOUS = "gregarious"
 TEXTURES = (TEXTURE_BLACK, TEXTURE_GREGARIOUS)
 
@@ -398,11 +396,6 @@ class MyExperiment(ExperimentBase):
         )
         black_base.move(hidden=True)
 
-        # yellow_base = self.load_osg(
-        #     self._asset_path("Locust_066x_yellow.osgt")
-        # )
-        # yellow_base.move(hidden=True)
-
         cylinder = self.load_osg(self._asset_path("greyworld_05.osgt"))
         cylinder.move(0.0, 0.0, 0.0, hidden=False, scale=3)
 
@@ -413,7 +406,6 @@ class MyExperiment(ExperimentBase):
                 "bait_gregarious", how="shallow"
             ),
             TEXTURE_BLACK: black_base.clone("bait_black", how="shallow"),
-            # TEXTURE_YELLOW: yellow_base.clone("bait_yellow", how="shallow"),
         }
         for bait_object in bait_objects.values():
             bait_object.move(
@@ -433,10 +425,6 @@ class MyExperiment(ExperimentBase):
                 black_base.clone("black_left", how="shallow"),
                 black_base.clone("black_right", how="shallow"),
             ),
-            # TEXTURE_YELLOW: (
-            #     yellow_base.clone("yellow_left", how="shallow"),
-            #     yellow_base.clone("yellow_right", how="shallow"),
-            # ),
         }
         self._hide_choice_objects(choice_objects)
 
@@ -660,7 +648,7 @@ class MyExperiment(ExperimentBase):
                 print(
                     "INFO: {} minute cutoff reached after {} completed "
                     "trials; {} of {} planned trials remain.".format(
-                        EXPERIMENT_TIME_TICKS/60/100,
+                        self.EXPERIMENT_TIME_TICKS/60/100,
                         trial_num,
                         len(trial_plan) - trial_num,
                         len(trial_plan),
@@ -724,6 +712,12 @@ def parse_args(argv=None):
         help="parent directory for timestamped result folders",
     )
     parser.add_argument(
+        "--fallback-observer-z", type=float,
+        default=MyExperiment.DEFAULT_FALLBACK_OBSERVER_Z,
+        help="fixed viewpoint height if no observer position arrives at startup "
+             "(default: %(default)s)",
+    )
+    parser.add_argument(
         "--validate-plan-only", action="store_true",
         help="build and validate the plan, print a summary, then exit",
     )
@@ -735,6 +729,8 @@ def main(argv=None):
 
     if args.blocks <= 0:
         raise SystemExit("--blocks must be greater than zero")
+    if not is_finite_number(args.fallback_observer_z):
+        raise SystemExit("--fallback-observer-z must be finite")
 
     if args.validate_plan_only:
         plan, seed = build_trial_plan(args.blocks, args.seed)
@@ -756,6 +752,7 @@ def main(argv=None):
     experiment.plan_seed = args.seed
     experiment.stimulus_dir = os.path.abspath(args.stimulus_dir)
     experiment.data_dir = os.path.abspath(args.data_dir)
+    experiment.fallback_observer_z = args.fallback_observer_z
     experiment.start(record=False)
     experiment.run_forever()
     return 0

@@ -29,7 +29,13 @@ The display locks the first valid observer height received during startup.
 If a heading arrives before a usable observer position, the display uses the
 configured fallback height (0.0 by default). Live observer updates outside
 the choice phase affect x and y.
-Tracking is saved in this script's 11-column ``data.dat`` format.  State -1
+Tracking is saved in a 13-column ``data.dat`` format.  The original 11 columns
+retain their order; columns 12-13 append animal_x and animal_y from
+the tracking callback.  These are incoming tracker coordinates in its own
+reference frame, independent of the frozen display position.  The latest
+position is recorded at each logging step without resetting between trials.
+Positions are NaN until the first tracking-position callback arrives.
+State -1
 marks the initial grey screen and grey ISIs; states 1 and 2 mark the choice
 stimuli's side arrangements.  Grey rows have label ``None`` and left/right
 positions of (100.0, 100.0).  Bait-coordinate columns are omitted, matching
@@ -234,6 +240,9 @@ class MyExperiment(ExperimentBase):
         self._install_observer_position_gate()
 
         self._olock = threading.Lock()
+        self.deltas = [0.0, 0.0]
+        # NaN marks a position that has not yet been received from tracking.
+        self.animal_position = (float("nan"), float("nan"))
         # NaN means that the orientation process has not delivered a valid
         # heading yet.  A real heading of 0 radians remains valid.
         self.FocalAngle = Value(c_double, float("nan"))
@@ -242,9 +251,6 @@ class MyExperiment(ExperimentBase):
         # an orphaned process that keeps Python alive.
         self.process.daemon = True
         self.process.start()
-
-        self.prevworld = [0.0, 0.0]
-        self.deltas = [0.0, 0.0]
 
         # These may be overridden by command-line arguments after new_osg2().
         self.number_of_blocks = self.DEFAULT_BLOCKS
@@ -555,10 +561,17 @@ class MyExperiment(ExperimentBase):
                                     )
                                 )
 
+                    # Take a consistent snapshot while the tracking thread may
+                    # update position.  Log the tracker pose, not the frozen
+                    # observer position used to render the choice stimuli.
+                    with self._olock:
+                        delta_x, delta_y = self.deltas
+                        animal_x, animal_y = self.animal_position
+
                     data_file.write(
-                        "{} {} {} {} {} {} {} {} {} {} {}\n".format(
-                            self.deltas[0],
-                            self.deltas[1],
+                        "{} {} {} {} {} {} {} {} {} {} {} {} {}\n".format(
+                            delta_x,
+                            delta_y,
                             focal_heading,
                             time.time(),
                             trial_num,
@@ -568,6 +581,8 @@ class MyExperiment(ExperimentBase):
                             left_position[1],
                             right_position[0],
                             right_position[1],
+                            animal_x,
+                            animal_y,
                         )
                     )
 
@@ -609,15 +624,20 @@ class MyExperiment(ExperimentBase):
                 self.unload_all()
 
     def move_world(self, x, y, z):
-        """Store world-motion deltas; called by the LocustVR tracker."""
-        del z  # retained callback signature; vertical motion is not used here
-        with self._olock:
-            if self.prevworld == [0.0, 0.0]:
-                self.prevworld = [x, y]
+        """Store tracker x/y coordinates and displacement since its last sample.
 
-            self.deltas[0] = x - self.prevworld[0]
-            self.deltas[1] = y - self.prevworld[1]
-            self.prevworld = [x, y]
+        Position uses the tracker's reference frame and is recorded even while
+        the displayed observer position is frozen.  This callback does not
+        change the fixed viewpoint height or reset position between trials.
+        """
+        del z  # Keep the tracker callback signature; vertical position is unused.
+        with self._olock:
+            previous_x, previous_y = self.animal_position
+            if is_finite_number(previous_x) and is_finite_number(previous_y):
+                self.deltas = [x - previous_x, y - previous_y]
+            else:
+                self.deltas = [0.0, 0.0]
+            self.animal_position = (x, y)
 
     def update_orientation(self):
         """Continuously copy valid focal-animal headings into shared memory."""
